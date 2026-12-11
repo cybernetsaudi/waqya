@@ -31,8 +31,8 @@ HEADLINE STYLE:
 
 SEO RULES (Yoast):
 - FOCUS_KEYWORD: 1–3 words, the main topic (e.g. "technology", "Middle East", "markets"). Must match what the article body targets.
-- SEO_TITLE: max **55 characters**. Start with the exact focus keyword, then a short hook. Format: `Keyword: Hook` (e.g. `Technology: Silicon Valley's hardware blind spot`).
-- META: **140–155 characters**. First sentence must include the focus keyword or a direct synonym. Compelling, click-worthy, accurate.
+- SEO_TITLE: max **60 characters**. The headline in plain descriptive form: the main named person, place or organisation plus what happened. No `Keyword: Hook` prefix, no question.
+- META: **140–155 characters**, complete sentences only. Say who did what and where, then why it matters. Factual, no teaser, no ellipsis.
 
 OUTPUT (strict — one field per line):
 HEADLINE: ...

@@ -230,9 +230,19 @@ def _paragraphs_to_html(text: str) -> str:
     if not parts:
         return ""
     return "\n\n".join(
-        _block_to_html(p) if p.startswith("#") else f"<p>{html_module.escape(_normalize_text(p))}</p>"
+        _block_to_html(p) if p.startswith("#") else f"<p>{_inline_markdown(html_module.escape(_normalize_text(p)))}</p>"
         for p in parts
     )
+
+
+def _descriptive_alt(alt: str) -> bool:
+    alt = (alt or "").strip()
+    return len(alt) >= 12 and alt.lower() not in {"news photo", "story image from source"}
+
+
+def _inline_markdown(escaped: str) -> str:
+    """Models emit **bold** despite the prompt; render it instead of leaking asterisks."""
+    return re.sub(r"\*\*([^*<\n]{1,80})\*\*", r"<strong>\1</strong>", escaped)
 
 
 def _build_article_html(article: Article, images: Optional[ArticleImages]) -> str:
@@ -346,15 +356,17 @@ def publish_draft(
         tags=article.tags,
         subjects=article.subjects,
     )
-    seo_title = article.seo_title or build_seo_title(focus, article.headline)
+    # The model's SEO_TITLE follows a "Keyword: Hook" habit; use the headline.
+    seo_title = build_seo_title(focus, article.headline)
     metadesc = build_meta_description(focus, article.meta_description, article.headline)
     post_slug = build_post_slug(focus, article.headline)
 
     if article.images:
-        if article.images.featured:
-            article.images.featured.alt_text = build_image_alt(focus, article.headline, "featured")
-        for i, img in enumerate(article.images.inline):
-            img.alt_text = build_image_alt(focus, article.headline, f"inline {i + 1}")
+        # Keep the fetcher's descriptive alt (what the photo shows). The old
+        # "keyphrase — headline (inline N)" template was keyword stuffing.
+        for img in [article.images.featured, *article.images.inline]:
+            if img is not None and not _descriptive_alt(img.alt_text):
+                img.alt_text = wp_plain_text(article.headline)[:120]
 
     images = _upload_all_images(article)
     content_html = _build_article_html(article, images)

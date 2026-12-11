@@ -106,8 +106,11 @@ images:
 # Automated SEO after each publish
 seo:
   enabled: true
-  ping_sitemaps: true
-  add_schema: true
+  # Google and Bing retired their sitemap ping endpoints; the sitemap itself is enough.
+  ping_sitemaps: false
+  # Yoast already emits Article schema. The in-content copy carried a wrong
+  # datePublished and a 404 logo, so it is off.
+  add_schema: false
   add_related_links: true
   indexnow: false  # set true after INDEXNOW_KEY is on site root
   seo_title_max_chars: 55

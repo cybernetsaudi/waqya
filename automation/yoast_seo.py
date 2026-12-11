@@ -269,20 +269,12 @@ def build_seo_title(focus: str, headline: str, max_len: int = 55) -> str:
     lower_f = focus.lower()
     focus_tokens = [t for t in re.findall(r"[a-z0-9]+", lower_f) if len(t) > 2]
 
-    if lower_h.startswith(lower_f):
-        title = headline
-    elif lower_f in lower_h:
-        title = headline
-    elif focus_tokens and all(t in lower_h for t in focus_tokens):
-        title = headline
-    else:
-        title = f"{focus}: {headline}"
-
-    if len(title) <= max_len:
-        return title
-
-    trimmed = title[: max_len + 1].rsplit(" ", 1)[0].rstrip(".,;:-")
-    return trimmed + "…" if trimmed else title[:max_len]
+    # The headline is the title. Prefixing "Keyphrase: " produced tags such as
+    # "Activism: ..." and "artificial intelligence Foreign: ..." that matched no
+    # query, and trimming with an ellipsis cut two thirds of them mid-phrase.
+    # Not trimmed either: a title cut to fit ("...Rocks the Game") is worse than
+    # one Google shortens itself. ``max_len`` is kept for callers.
+    return headline
 
 
 def build_meta_description(
@@ -328,15 +320,17 @@ def build_meta_description(
 
 
 def build_post_slug(focus: str, headline: str) -> str:
-    """Slug includes keyphrase tokens when missing from headline slug."""
-    focus_slug = _slugify(focus)
+    """Slug from the headline only, cut at a word boundary.
+
+    The keyphrase used to be prefixed (``technology-...``, ``activism-...``),
+    which put a word in the URL that was not in the story.
+    """
     headline_slug = _slugify(headline)
     if not headline_slug:
-        return focus_slug
-    focus_tokens = [t for t in focus_slug.split("-") if len(t) > 2]
-    if focus_tokens and not any(t in headline_slug for t in focus_tokens):
-        return f"{focus_slug}-{headline_slug}"[:200]
-    return headline_slug[:200]
+        return _slugify(focus)
+    if len(headline_slug) <= 75:
+        return headline_slug
+    return headline_slug[:76].rsplit("-", 1)[0]
 
 
 def build_image_alt(focus: str, headline: str, role: str = "photo") -> str:

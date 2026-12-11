@@ -78,7 +78,8 @@ def fetch_related_posts(
 ) -> list[dict]:
     params: dict = {
         "per_page": limit + 5,
-        "status": "publish,draft",
+        # Published only: drafts rendered as dead ?p=ID links in "Related on Waqya".
+        "status": "publish",
         "_fields": "id,title,link",
     }
     if category_ids:
@@ -191,7 +192,7 @@ def optimize_published_post(
         primary_key=primary_key,
         tags=tags,
     )
-    yoast_title = seo_title or build_seo_title(focus, headline)
+    yoast_title = build_seo_title(focus, headline)
     metadesc = build_meta_description(focus, meta_description, headline)
     seo_cfg = config.get("seo", {})
 
