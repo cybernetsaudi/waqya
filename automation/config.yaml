@@ -16,8 +16,8 @@ wordpress:
 # Sized for Gemini free tier (~20 RPD) with Groq as primary — keep runs sparse.
 pipeline:
   max_articles_per_run: 2
-  min_words: 600
-  max_words: 1200
+  min_words: 350
+  max_words: 700
   delay_between_articles_seconds: 40
   # true = publish live immediately (no manual approve). false = drafts for review.
   auto_publish: true
@@ -206,7 +206,7 @@ llm:
   retry:
     max_attempts: 3
     backoff_seconds: [8, 20, 45]
-    min_body_words: 400
+    min_body_words: 300
     min_body_chars: 1200
   body:
     primary: groq

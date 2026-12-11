@@ -123,12 +123,9 @@ def generate_article(story: dict, config: dict) -> Optional[Article]:
         summary=story.get("summary", ""),
         primary_key=suggested_primary,
     )
-    user_input += (
-        f"\nSEO FOCUS KEYPHRASE (required): {pre_focus}\n"
-        f"- Use it in the opening paragraph.\n"
-        f"- Use it 3–5 times naturally in the full article.\n"
-        f"- Include it (or a close synonym) in at least one ## subheading.\n"
-    )
+    # No keyphrase quota: the regex guess ("Balancing Act", "Trump trumps") was
+    # repeated 3-5 times per article and read as stuffing. ``pre_focus`` is only
+    # the fallback if the headline step returns no FOCUS_KEYWORD.
 
     # Step 1: Generate the article body (Gemini → Groq fallback)
     try:
@@ -146,7 +143,8 @@ def generate_article(story: dict, config: dict) -> Optional[Article]:
     try:
         meta_raw, headline_provider, headline_model = chat_completion(
             system=headline_prompt,
-            user=body,
+            # The source headline carries the entities readers search for.
+            user=f"SOURCE HEADLINE: {story['title']}\nSOURCE: {story['source']}\n\nARTICLE:\n{body}",
             config=config,
             task="headline",
         )
@@ -185,7 +183,7 @@ def generate_article(story: dict, config: dict) -> Optional[Article]:
         parsed["tags"],
         regions=region_tags,
         topic_tags=topic_tag_list,
-        max_tags=15,
+        max_tags=8,
     )
     waqya_read = parsed.get("waqya_read", "")
     from yoast_seo import build_meta_description, build_seo_title
@@ -325,7 +323,7 @@ def generate_on_the_record(story: dict, config: dict) -> Optional[Article]:
         [otr_tag] + parsed["tags"],
         regions=region_tags,
         topic_tags=topic_tag_list,
-        max_tags=15,
+        max_tags=8,
     )
     waqya_read = parsed.get("waqya_read", "")
     from yoast_seo import build_meta_description, build_seo_title

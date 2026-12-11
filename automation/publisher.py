@@ -178,7 +178,7 @@ def _waqya_read_html(article: Article) -> str:
     items = "".join(f"<li>{html_module.escape(b)}</li>" for b in bullets[:3])
     return (
         '<aside class="waqya-read" role="note">'
-        "<h2>The Waqya read</h2>"
+        "<h2>Key points</h2>"
         f"<ul>{items}</ul>"
         "</aside>"
     )
@@ -189,7 +189,7 @@ def _editorial_footer_html(article: Article, primary: dict) -> str:
     updated = "Published"
     return (
         '<footer class="waqya-editorial-footer">'
-        f"<p><strong>Commentary</strong> · {desk} desk · "
+        f"<p><strong>Explainer</strong> · {desk} desk · "
         "Facts attributed to sources · "
         '<a href="/editorial-policy/">Editorial policy</a> · '
         '<a href="/corrections/">Corrections</a></p>'

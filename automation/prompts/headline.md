@@ -24,13 +24,14 @@ OPTIONAL TOPIC TAGS (pick 0-4 from this list when applicable):
 {{TOPIC_TAGS}}
 
 HEADLINE STYLE:
-- Original Waqya headline — not the source headline with adjectives added
-- Max **65 characters**. Confident columnist voice; no empty clickbait
+- Descriptive, 50–65 characters: the main named person, place or organisation, then what happened. Add the place or date only if it disambiguates.
+- Use the words a reader would type into a search box. Written fresh, not the source headline copied.
+- No questions, puns, teasers, colons used as a hook, or metaphors (gamble, mirage, reckoning, wake-up call, chess game).
 - Do NOT use: shockwaves, sparking outrage, slams, blasts, perfect for fans, game-changer
-- Prefer a sharp angle or question over wire-copy punctuation tricks
+- May end with "explained" or "what we know" when the article is mainly background.
 
 SEO RULES (Yoast):
-- FOCUS_KEYWORD: 1–3 words, the main topic (e.g. "technology", "Middle East", "markets"). Must match what the article body targets.
+- FOCUS_KEYWORD: 2–5 words, entity plus event, as someone would search it (e.g. "Pakistan IMF tranche approval", "Amadeus outage Japan flights"). Never a desk name, a lone country or a lone person.
 - SEO_TITLE: max **60 characters**. The headline in plain descriptive form: the main named person, place or organisation plus what happened. No `Keyword: Hook` prefix, no question.
 - META: **140–155 characters**, complete sentences only. Say who did what and where, then why it matters. Factual, no teaser, no ellipsis.
 
@@ -44,10 +45,8 @@ IMAGE_QUERY: 2–5 concrete visual nouns for a stock/news photo (place, object, 
 
 PRIMARY: <one key from allowed primary list>
 IPTC_CODE: <medtop code matching that primary from catalog>
-TAGS: 8-12 comma-separated tags (entities, places, themes — include primary label)
+TAGS: 4-6 comma-separated tags: the named people, organisations and places in the story, plus the primary label. No abstract themes ("conflict", "crisis", "analysis").
 REGION_TAGS: comma-separated region tags from optional list (or blank)
 TOPIC_TAGS: comma-separated topic tags from optional list (or blank)
 SUBJECTS: 4-8 Dublin Core subject keywords
-WAQYA_READ: exactly 3 short bullets separated by | (The Waqya read — what it means next, who wins/loses, what to watch)
-HEADLINE_AR: optional Arabic headline for the story (max 80 chars, for Middle East / Gulf readers)
-HEADLINE_UR: optional Urdu headline (max 80 chars, for South Asia readers)
+WAQYA_READ: exactly 3 short factual key points separated by | (what happened, who is involved, what happens next). Facts from the article only, no opinion.

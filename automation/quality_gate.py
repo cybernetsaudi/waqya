@@ -90,22 +90,20 @@ def score_article(article: Article, story: dict | None, config: dict) -> Quality
     title = article.headline or ""
     source_title = article.source_title or (story or {}).get("title", "")
 
-    if words >= 600:
+    # Explainer format: 350-700 words, told not to pad. Rewarding 600+ made
+    # the model stretch a 500-character briefing with filler.
+    if words >= 400:
         score += 15
         notes.append(f"Length OK ({words} words)")
-    elif words >= 500:
+    elif words >= 330:
         score += 8
         notes.append(f"Acceptable length ({words} words)")
-    elif words >= 400:
-        score += 5
+    elif words >= 280:
+        score += 3
         notes.append(f"Short ({words} words)")
     else:
         score -= 25
         notes.append(f"Too short ({words} words)")
-
-    if 400 <= words < 500:
-        score -= 5
-        notes.append("Below 500-word editorial target")
 
     if 40 <= len(title) <= 65:
         score += 10
