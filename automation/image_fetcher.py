@@ -16,9 +16,9 @@ import html
 import logging
 import os
 import re
+import time
 from dataclasses import dataclass, field
 from typing import Optional
-from urllib.parse import urljoin
 
 import requests
 import yaml
@@ -142,6 +142,7 @@ class FetchedImage:
     alt_text: str
     credit: str
     pexels_id: Optional[int] = None
+    source: str = "pexels"  # pexels | commons | openverse
     wp_media_id: Optional[int] = None
     wp_url: Optional[str] = None
 
@@ -248,27 +249,14 @@ def _build_visual_queries(
         seen.add(key)
         queries.append(q)
 
+    # Topical scenes only. Named people and organisations are handled by the
+    # entity lookup; asking a stock library for them returned lookalikes.
     llm_q = _clean_query(image_query, max_words=5)
     if llm_q:
         add(llm_q)
-        add(f"{llm_q} documentary")
-
-    for ent in _extract_entities(headline, tags):
-        add(ent)
-        add(f"{ent} news")
 
     for scene in _desk_scenes(desk):
         add(scene)
-
-    head = _clean_query(headline, max_words=5)
-    if head:
-        add(head)
-
-    # Pad with related desk scenes if still short.
-    for scene in _desk_scenes(desk):
-        if len(queries) >= count:
-            break
-        add(f"{scene} editorial")
 
     if not queries:
         add("world news journalism")
@@ -383,7 +371,6 @@ def _photo_relevance(photo: dict, query: str) -> int:
         [
             (photo.get("alt") or ""),
             (photo.get("url") or ""),
-            " ".join(photo.get("tags") or []) if isinstance(photo.get("tags"), list) else "",
         ]
     ).lower()
     score = 0
@@ -392,8 +379,6 @@ def _photo_relevance(photo: dict, query: str) -> int:
             continue
         if token in hay:
             score += 2
-    if any(w in hay for w in ("street", "building", "city", "soldier", "flag", "crowd", "protest")):
-        score += 1
     if any(w in hay for w in ("selfie", "studio backdrop", "fashion model")):
         score -= 2
     return score
@@ -415,7 +400,9 @@ def _photo_to_image(
         if not allow_reuse and is_image_used(pexels_id=pexels_id):
             return None
 
-    src = photo.get("src", {}).get("large") or photo.get("src", {}).get("medium")
+    # large2x is up to 1880px wide; "large" (940px) is below Google Discover's 1200px floor.
+    srcs = photo.get("src", {})
+    src = srcs.get("large2x") or srcs.get("large") or srcs.get("medium")
     if not src:
         return None
     data = _download(src)
@@ -478,7 +465,12 @@ def _pexels_search(
             for photo in photos:
                 if require_subjects and not _photo_matches_subject(photo, require_subjects):
                     continue
-                candidates.append((_photo_relevance(photo, query), photo))
+                score = _photo_relevance(photo, query)
+                # No match at all between the query and the photo's description:
+                # leave the slot empty rather than fill it with a stranger.
+                if score < 2:
+                    continue
+                candidates.append((score, photo))
             if len(candidates) >= per_page * 4:
                 break
 
@@ -502,96 +494,326 @@ def _pexels_search(
         return []
 
 
-def _from_wikipedia(subject: str) -> Optional[FetchedImage]:
-    """Public-figure portrait via Wikipedia REST (correct for obituaries)."""
-    if not subject:
+# --- Free, licensed entity photos: Wikidata -> Wikimedia Commons, then Openverse ---
+
+# Licences we can republish with a credit line. Anything else (fair use, "see
+# file page", NC/ND variants, unknown) is rejected.
+_FREE_LICENSE_RE = re.compile(
+    r"^(public domain|pd\b|pd-|cc0|cc[ -]by(?:[ -]sa)?[ -]\d|ogl)", re.I
+)
+_NOT_A_PHOTO_RE = re.compile(
+    r"(logo|signature|coat of arms|flag of|icon|diagram|chart|map of|locator|"
+    r"seal of|emblem|wordmark|\.svg|screenshot)",
+    re.I,
+)
+# A real person's portrait must never illustrate a crime or allegation story:
+# a namesake's face there is a defamation risk, not a styling problem.
+_CRIME_RE = re.compile(
+    r"\b(charged|arrest(?:ed|s)?|accused|suspect(?:ed|s)?|murder(?:ed|s)?|rape[ds]?|"
+    r"convicted|sentenced|on trial|stabb\w+|shot dead|kill(?:ed|er|ing|s)?|abus\w+|"
+    r"fraud|assault\w*|allegations?|alleged(?:ly)?|scandal)\b",
+    re.I,
+)
+_ENTITY_STOP = {"the", "and", "for", "group", "inc", "ltd", "plc", "corp", "company", "city", "state"}
+_NO_ENTITY = {"", "none", "n/a", "na", "-", "unknown", "null"}
+
+
+def _wm_get(url: str, params: dict) -> dict:
+    resp = requests.get(
+        url,
+        params={**params, "format": "json"},
+        headers={"User-Agent": USER_AGENT, "Accept": "application/json"},
+        timeout=15,
+    )
+    resp.raise_for_status()
+    return resp.json()
+
+
+def _wikidata_lookup(name: str) -> Optional[dict]:
+    """Resolve a name to a Wikidata entity, only on an exact label/alias match."""
+    name = re.sub(r"\s+", " ", (name or "").strip())
+    if name.lower() in _NO_ENTITY or len(name) < 3:
         return None
-    title = subject.strip().replace(" ", "_")
+    try:
+        hits = _wm_get(
+            "https://www.wikidata.org/w/api.php",
+            {"action": "wbsearchentities", "search": name, "language": "en", "limit": 5},
+        ).get("search", [])
+        hit = next(
+            (
+                h
+                for h in hits
+                if (h.get("match") or {}).get("type") in ("label", "alias")
+                and ((h.get("match") or {}).get("text") or "").strip().lower() == name.lower()
+            ),
+            None,
+        )
+        if not hit:
+            return None
+        claims = (
+            _wm_get(
+                "https://www.wikidata.org/w/api.php",
+                {"action": "wbgetentities", "ids": hit["id"], "props": "claims"},
+            )
+            .get("entities", {})
+            .get(hit["id"], {})
+            .get("claims", {})
+        )
+
+        def _values(prop: str) -> list:
+            out = []
+            for c in claims.get(prop, []):
+                v = ((c.get("mainsnak") or {}).get("datavalue") or {}).get("value")
+                if v is not None:
+                    out.append(v)
+            return out
+
+        instance_of = [v.get("id") for v in _values("P31") if isinstance(v, dict)]
+        p18 = [v for v in _values("P18") if isinstance(v, str)]
+        return {
+            "id": hit["id"],
+            "label": hit.get("label") or name,
+            "description": hit.get("description") or "",
+            "is_human": "Q5" in instance_of,
+            # Countries are too broad for one photo to mean anything ("Iran" returned
+            # a caravanserai); those stories use a topical stock photo instead.
+            "is_country": bool({"Q6256", "Q3624078"} & set(instance_of)),
+            "p18": p18[0] if p18 else "",
+        }
+    except Exception:
+        log.exception("Wikidata lookup failed for %s", name)
+        return None
+
+
+def _entity_tokens(label: str) -> list[str]:
+    return [
+        t.lower()
+        for t in re.findall(r"[^\W\d_]{3,}", label or "", re.UNICODE)
+        if t.lower() not in _ENTITY_STOP
+    ]
+
+
+def _commons_files(params: dict) -> list[dict]:
+    """Commons file pages with size, licence and author, in result order."""
+    data = _wm_get(
+        "https://commons.wikimedia.org/w/api.php",
+        {
+            "action": "query",
+            "prop": "imageinfo",
+            "iiprop": "url|size|mime|extmetadata",
+            "iiurlwidth": 1280,
+            "iiextmetadatafilter": "LicenseShortName|LicenseUrl|Artist|ImageDescription",
+            **params,
+        },
+    )
+    pages = list((data.get("query") or {}).get("pages", {}).values())
+    pages.sort(key=lambda p: p.get("index", 0))
+    out: list[dict] = []
+    for p in pages:
+        info = (p.get("imageinfo") or [{}])[0]
+        if not info.get("url"):
+            continue
+        meta = info.get("extmetadata") or {}
+
+        def _m(key: str) -> str:
+            return html.unescape(re.sub(r"<[^>]+>", "", (meta.get(key) or {}).get("value") or "")).strip()
+
+        width = int(info.get("width") or 0)
+        out.append(
+            {
+                "title": p.get("title", ""),
+                "url": info.get("thumburl") if width > 1280 and info.get("thumburl") else info["url"],
+                "page": info.get("descriptionurl") or "",
+                "width": width,
+                "height": int(info.get("height") or 0),
+                "mime": info.get("mime") or "",
+                "license": _m("LicenseShortName"),
+                "license_url": _m("LicenseUrl"),
+                "artist": re.sub(r"\s+", " ", _m("Artist"))[:60],
+                "description": _m("ImageDescription")[:300],
+            }
+        )
+    return out
+
+
+def _commons_usable(c: dict, *, min_width: int) -> bool:
+    return (
+        c["mime"] in ("image/jpeg", "image/png")
+        and c["width"] >= min_width
+        and bool(_FREE_LICENSE_RE.match(c["license"]))
+        and not _NOT_A_PHOTO_RE.search(c["title"])
+    )
+
+
+def _commons_to_image(c: dict, entity_label: str) -> Optional[FetchedImage]:
+    data = _download(c["url"], timeout=30)
+    if not data:
+        # Wikimedia allows two concurrent media downloads and answers bursts with 429.
+        time.sleep(4)
+        data = _download(c["url"], timeout=30)
+    if not data:
+        return None
+    ext = "png" if c["mime"] == "image/png" else "jpg"
+    title = re.sub(r"^File:", "", c["title"])
+    title = re.sub(r"\.[A-Za-z]{3,4}$", "", title)
+    title = re.sub(r"\s*\(\d{6,}\)\s*$", "", title).replace("_", " ").strip()
+    alt = title if entity_label.split()[-1].lower() in title.lower() else f"{entity_label}: {title}"
+    artist = html.escape(c["artist"] or "Wikimedia Commons contributor")
+    licence = html.escape(c["license"])
+    if c["license_url"]:
+        licence = (
+            f'<a href="{html.escape(c["license_url"], quote=True)}" '
+            f'rel="noopener noreferrer license" target="_blank">{licence}</a>'
+        )
+    credit = (
+        f'Photo: <a href="{html.escape(c["page"], quote=True)}" rel="noopener noreferrer" '
+        f'target="_blank">{artist}</a> / Wikimedia Commons ({licence})'
+    )
+    return FetchedImage(
+        data=data,
+        filename=f"commons-{abs(hash(c['title'])) % 100000}.{ext}",
+        mime_type=c["mime"],
+        alt_text=alt[:120],
+        credit=credit,
+        source="commons",
+    )
+
+
+def _from_commons(entity: dict) -> Optional[FetchedImage]:
+    """Photo of the actual person, organisation or place, with licence and credit."""
+    label = entity["label"]
+    tokens = _entity_tokens(label)
+    if not tokens:
+        return None
+    try:
+        found = _commons_files(
+            {
+                "generator": "search",
+                "gsrsearch": f'"{label}" filetype:bitmap filew:>1199',
+                "gsrnamespace": 6,
+                "gsrlimit": 12,
+            }
+        )
+    except Exception:
+        log.exception("Commons search failed for %s", label)
+        found = []
+
+    def _names_entity(c: dict) -> bool:
+        title = c["title"].lower()
+        if entity["is_human"]:
+            return tokens[-1] in title  # surname in the file name
+        hay = f"{title} {c['description'].lower()}"
+        return all(t in hay for t in tokens[:3])
+
+    # Places and organisations: the curated lead image is usually the best one.
+    if not entity["is_human"] and entity.get("p18"):
+        try:
+            for c in _commons_files({"titles": f"File:{entity['p18']}"}):
+                if _commons_usable(c, min_width=1200) and c["height"] and c["width"] / c["height"] >= 1.2:
+                    img = _commons_to_image(c, label)
+                    if img:
+                        return img
+        except Exception:
+            log.exception("Commons P18 lookup failed for %s", label)
+
+    good = [c for c in found if _commons_usable(c, min_width=1200) and _names_entity(c)]
+    # Wide images first: a featured slot wants roughly 16:9.
+    good.sort(key=lambda c: 0 if c["height"] and c["width"] / c["height"] >= 1.2 else 1)
+    for c in good[:3]:
+        img = _commons_to_image(c, label)
+        if img:
+            return img
+
+    if entity.get("p18"):
+        try:
+            lead = _commons_files({"titles": f"File:{entity['p18']}"})
+        except Exception:
+            log.exception("Commons P18 lookup failed for %s", label)
+            lead = []
+        for c in lead:
+            if _commons_usable(c, min_width=800):
+                return _commons_to_image(c, label)
+    return None
+
+
+def _from_openverse(entity: dict) -> Optional[FetchedImage]:
+    """Creative Commons photo of an organisation or place (not used for people)."""
+    label = entity["label"]
+    tokens = _entity_tokens(label)
+    if not tokens:
+        return None
     try:
         resp = requests.get(
-            f"https://en.wikipedia.org/api/rest_v1/page/summary/{title}",
-            headers={"User-Agent": USER_AGENT, "Accept": "application/json"},
-            timeout=12,
+            "https://api.openverse.org/v1/images/",
+            params={
+                "q": f'"{label}"',
+                "license_type": "commercial",
+                "aspect_ratio": "wide",
+                "page_size": 12,
+            },
+            headers={"User-Agent": USER_AGENT},
+            timeout=15,
         )
-        if resp.status_code == 404:
-            short = re.sub(
-                r"^(Sheikh|Senator|Sir|Dr|President|King|Queen)\s+",
-                "",
-                subject,
-                flags=re.I,
-            ).strip()
-            if short != subject:
-                return _from_wikipedia(short)
-            return None
         resp.raise_for_status()
-        data = resp.json()
-        if data.get("type") == "disambiguation":
-            return None
-        thumb = data.get("originalimage") or data.get("thumbnail") or {}
-        image_url = thumb.get("source")
-        if not image_url:
-            return None
-        raw = _download(image_url, timeout=20)
-        if not raw:
-            return None
-        page_url = (data.get("content_urls") or {}).get("desktop", {}).get("page") or (
-            f"https://en.wikipedia.org/wiki/{title}"
-        )
-        safe = html.escape(page_url, quote=True)
-        display = html.escape(data.get("title") or subject)
-        return FetchedImage(
-            data=raw,
-            filename="wikipedia-portrait.jpg",
-            mime_type="image/jpeg",
-            alt_text=f"{data.get('title') or subject} portrait",
-            credit=(
-                f'Photo: <a href="{safe}" rel="noopener noreferrer" target="_blank">'
-                f"{display}</a> / Wikipedia"
-            ),
-        )
+        results = resp.json().get("results", [])
     except Exception:
-        log.exception("Wikipedia image failed for %s", subject)
+        log.exception("Openverse search failed for %s", label)
         return None
 
-
-def _from_og_image(page_url: str, *, allow_reuse: bool = False) -> Optional[FetchedImage]:
-    page_url = _html_unescape_url(page_url)
-    if not page_url or page_url.rstrip("/").endswith("waqya.com"):
-        return None
-    try:
-        resp = requests.get(page_url, timeout=15, headers={"User-Agent": USER_AGENT})
-        resp.raise_for_status()
-        page_html = resp.text[:500_000]
-    except Exception:
-        return None
-
-    for pat in (
-        r'<meta[^>]+property=["\']og:image["\'][^>]+content=["\']([^"\']+)["\']',
-        r'<meta[^>]+content=["\']([^"\']+)["\'][^>]+property=["\']og:image["\']',
-    ):
-        m = re.search(pat, page_html, re.I)
-        if not m:
+    for r in results:
+        title = (r.get("title") or "").strip()
+        if int(r.get("width") or 0) < 1200 or not r.get("url"):
             continue
-        image_url = urljoin(page_url, html.unescape(m.group(1).strip()))
-        lower = image_url.lower()
-        if any(x in lower for x in ("logo", "favicon", "sprite", "1x1", "pixel")):
+        if "nd" in (r.get("license") or "") or _NOT_A_PHOTO_RE.search(title):
             continue
-        data = _download(image_url)
+        if not all(t in title.lower() for t in tokens[:3]):
+            continue
+        data = _download(r["url"], timeout=30)
         if not data:
             continue
-        if not allow_reuse and (is_image_used(data) or is_source_url_used(image_url)):
-            continue
-        safe_url = html.escape(page_url, quote=True)
+        licence = f"CC {(r.get('license') or '').upper()} {r.get('license_version') or ''}".strip()
+        if r.get("license") in ("cc0", "pdm"):
+            licence = "Public domain"
+        licence_html = html.escape(licence)
+        if r.get("license_url"):
+            licence_html = (
+                f'<a href="{html.escape(r["license_url"], quote=True)}" '
+                f'rel="noopener noreferrer license" target="_blank">{licence_html}</a>'
+            )
+        landing = html.escape(r.get("foreign_landing_url") or r["url"], quote=True)
+        creator = html.escape((r.get("creator") or "Unknown author")[:60])
         return FetchedImage(
             data=data,
-            filename="featured.jpg",
+            filename=f"openverse-{abs(hash(r['url'])) % 100000}.jpg",
             mime_type="image/jpeg",
-            alt_text="Story image from source",
+            alt_text=title[:120] or label,
             credit=(
-                f'Source: <a href="{safe_url}" rel="noopener noreferrer" '
-                f'target="_blank">original report</a>'
+                f'Photo: <a href="{landing}" rel="noopener noreferrer" target="_blank">'
+                f"{creator}</a> ({licence_html})"
             ),
+            source="openverse",
         )
+    return None
+
+
+def _entity_photo(names: list[str], headline: str, desk: str) -> Optional[FetchedImage]:
+    crime = bool(_CRIME_RE.search(headline or "")) or desk.strip().lower() == "crime-justice"
+    for name in names[:2]:
+        entity = _wikidata_lookup(name)
+        if not entity:
+            log.info("No exact Wikidata match for image entity '%s'", name)
+            continue
+        if entity.get("is_country"):
+            continue
+        if entity["is_human"] and crime:
+            log.info("Skipping portrait of '%s' on a crime/allegation story", entity["label"])
+            continue
+        img = _from_commons(entity)
+        if not img and not entity["is_human"]:
+            img = _from_openverse(entity)
+        if img:
+            log.info("Entity photo for '%s' (%s) from %s", entity["label"], entity["id"], img.source)
+            return img
     return None
 
 
@@ -605,38 +827,27 @@ def fetch_article_images(
     exclude_pexels: set[str] | None = None,
     batch_ctx: ImageBatchContext | None = None,
     allow_reuse: bool = False,
+    image_entity: str = "",
 ) -> ArticleImages:
     """
     Fetch 1 featured + N inline images.
 
-    Editorial rule: person death/tributes stories must use that person's photo
-    (source og:image or Wikipedia) — never a random stock portrait.
+    Order: a licensed photo of the story's main person, organisation or place
+    (Wikimedia Commons, then Openverse), then topical Pexels stock. The source
+    article's own og:image is never copied: it belongs to the publisher or a
+    photo agency, and a "Source" credit is not a licence.
     """
     config = _load_config()
     img_cfg = config.get("images", {})
     if not img_cfg.get("enabled", True):
         return ArticleImages()
 
-    inline_count = int(img_cfg.get("inline_count", 3))
+    inline_count = int(img_cfg.get("inline_count", 1))
     total_needed = 1 + inline_count
-    prefer_og = bool(img_cfg.get("prefer_og_featured", True))
-    use_wikipedia = bool(img_cfg.get("wikipedia_portraits", True))
     tag_list = list(tags or [])
     subjects = detect_person_subjects(headline, tag_list)
-    person_led = bool(subjects)
 
-    queries = _build_visual_queries(
-        headline,
-        image_query,
-        tag_list,
-        desk,
-        count=max(total_needed + 2, 8),
-    )
-    if person_led:
-        person_queries: list[str] = []
-        for name in subjects:
-            person_queries.extend([f"{name} portrait", f"{name} official", name])
-        queries = person_queries + [q for q in queries if q not in person_queries]
+    queries = _build_visual_queries(headline, image_query, tag_list, desk, count=6)
 
     collected: list[FetchedImage] = []
     merged_exclude: set[str] = set(exclude_pexels or set())
@@ -645,7 +856,8 @@ def fetch_article_images(
 
     def _add(img: FetchedImage) -> bool:
         fp = fingerprint(img.data)
-        if batch_ctx and batch_ctx.is_session_duplicate(img.data):
+        # A politician's portrait may legitimately repeat across stories.
+        if img.source == "pexels" and batch_ctx and batch_ctx.is_session_duplicate(img.data):
             return False
         if fp in {fingerprint(x.data) for x in collected}:
             return False
@@ -656,54 +868,30 @@ def fetch_article_images(
             merged_exclude.add(str(img.pexels_id))
         return True
 
-    if prefer_og or person_led:
-        og = _from_og_image(source_url, allow_reuse=allow_reuse or person_led)
-        if og:
-            if subjects:
-                og.alt_text = f"{subjects[0]} — story image from source"
-            if og and _add(og):
-                log.info(
-                    "Featured from source og:image for '%s'%s",
-                    headline[:50],
-                    f" (subject: {subjects[0]})" if subjects else "",
-                )
+    if img_cfg.get("entity_photos", True):
+        names = [image_entity] if (image_entity or "").strip().lower() not in _NO_ENTITY else []
+        names += [s for s in subjects if s not in names]
+        if names:
+            photo = _entity_photo(names, headline, desk)
+            if photo:
+                _add(photo)
 
-    if person_led and use_wikipedia and not collected:
-        for name in subjects:
-            wiki = _from_wikipedia(name)
-            if wiki and _add(wiki):
-                log.info("Featured Wikipedia portrait for subject '%s'", name)
-                break
-
-    for i, q in enumerate(queries):
+    for q in queries:
         if len(collected) >= total_needed:
             break
         need = total_needed - len(collected)
-        require_subject = person_led and not collected
         batch = _pexels_search(
             q,
             per_page=max(need, 2),
-            start_page=1 + (i % 3),
-            max_pages=3 if person_led else 4,
+            start_page=1,
+            max_pages=2,
             exclude_pexels=merged_exclude,
-            require_subjects=subjects if require_subject else None,
             allow_reuse=allow_reuse,
         )
         for img in batch:
             if len(collected) >= total_needed:
                 break
             _add(img)
-
-    if person_led and not collected and use_wikipedia:
-        for name in subjects:
-            wiki = _from_wikipedia(name)
-            if wiki and _add(wiki):
-                break
-
-    if len(collected) < total_needed and not prefer_og and not person_led:
-        og = _from_og_image(source_url, allow_reuse=allow_reuse)
-        if og:
-            _add(og)
 
     result = ArticleImages()
     if collected:
@@ -712,11 +900,11 @@ def fetch_article_images(
         for img in collected:
             mark_image_used(img.data, img.pexels_id, context=headline[:120])
         log.info(
-            "Images for '%s': 1 featured + %d inline (person=%s queries=%s)",
+            "Images for '%s': featured from %s + %d inline (queries=%s)",
             headline[:50],
+            result.featured.source,
             len(result.inline),
-            subjects[0] if subjects else "-",
-            "; ".join(queries[:4]),
+            "; ".join(queries[:3]),
         )
     else:
         log.warning("No images found for: %s", headline)

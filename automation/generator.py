@@ -43,6 +43,7 @@ class Article:
     source_url: str
     source_name: str
     image_query: str = ""
+    image_entity: str = ""
     images: object = None  # image_fetcher.ArticleImages
     waqya_read: str = ""
     source_story: dict | None = None
@@ -205,6 +206,7 @@ def generate_article(story: dict, config: dict) -> Optional[Article]:
         source_url=story["url"],
         source_name=story["source"],
         image_query=image_query,
+        image_entity=parsed.get("image_entity", ""),
         waqya_read=waqya_read,
         source_story=story,
         iptc_topic=primary["primary_key"],
@@ -371,6 +373,7 @@ def _parse_headline_response(raw: str) -> dict:
         "tags": [],
         "excerpt": "",
         "image_query": "",
+        "image_entity": "",
         "primary": "",
         "iptc_topic": "",
         "iptc_code": "",
@@ -393,6 +396,7 @@ def _parse_headline_response(raw: str) -> dict:
         "TAGS": "tags",
         "EXCERPT": "excerpt",
         "IMAGE_QUERY": "image_query",
+        "IMAGE_ENTITY": "image_entity",
         "PRIMARY": "primary",
         "IPTC_TOPIC": "iptc_topic",
         "IPTC_CODE": "iptc_code",
@@ -439,6 +443,7 @@ def attach_images(articles: list[Article], config: dict | None = None) -> None:
         article.images = fetch_article_images(
             headline=article.headline,
             image_query=article.image_query,
+            image_entity=article.image_entity,
             source_url=article.source_url,
             tags=article.tags,
             desk=article.category or article.wp_category or "",

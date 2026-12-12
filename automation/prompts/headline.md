@@ -41,7 +41,8 @@ SEO_TITLE: ...
 FOCUS_KEYWORD: ...
 META: SEO description 140-155 chars
 EXCERPT: social hook max 200 chars
-IMAGE_QUERY: 2–5 concrete visual nouns for a stock/news photo (place, object, setting — e.g. "Yemen Red Sea tanker", "London Downing Street rain", "hospital ICU monitors"). Never abstract words like "challenge", "impossible", "fears", "impact".
+IMAGE_ENTITY: the ONE public figure, organisation or place the story is mainly about, written exactly as its English Wikipedia article is titled (e.g. "Keir Starmer", "Amadeus IT Group", "Strait of Hormuz"). Write "none" if the main subject is a private individual, a suspect or victim, or there is no single clear subject.
+IMAGE_QUERY: 2–4 concrete visual nouns for a generic stock photo of the setting or topic (e.g. "airport check-in desks", "oil tanker at sea", "hospital ward"). Never a person's or company's name. Never abstract words like "challenge", "fears", "impact".
 
 PRIMARY: <one key from allowed primary list>
 IPTC_CODE: <medtop code matching that primary from catalog>

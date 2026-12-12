@@ -92,16 +92,19 @@ taxonomy:
 images:
   enabled: true
   provider: pexels
-  inline_count: 3
-  # Prefer the source article's og:image as hero (more story-specific than stock)
-  prefer_og_featured: true
-  # For death/tributes: Wikipedia portrait if source og:image missing
-  wikipedia_portraits: true
+  # One strong featured image plus at most one inline: four stock photos per
+  # 500-word explainer were mostly filler.
+  inline_count: 1
+  # Never copy the source article's og:image. It is the publisher's or a photo
+  # agency's picture; re-hosting it with a "Source" credit is not a licence.
+  prefer_og_featured: false
+  # Featured image = a licensed photo of the story's main person, organisation
+  # or place from Wikimedia Commons (then Openverse), credited with its licence.
+  entity_photos: true
   # Before each run: load Pexels IDs + image URLs already on waqya.com into images.db
   sync_from_site: true
   sync_max_post_pages: 10
-  fallbacks:
-    - og_image
+  fallbacks: []
 
 # Automated SEO after each publish
 seo:
