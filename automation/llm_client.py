@@ -173,7 +173,14 @@ def _call_groq(
     from openai import APIStatusError, AuthenticationError, OpenAI, RateLimitError
 
     params = _groq_params(task, config, model_override=model_override)
-    client = OpenAI(api_key=api_key, base_url="https://api.groq.com/openai/v1")
+    # The SDK default is a 10-minute timeout with two retries: one stalled call
+    # could outlast the whole job. Fail fast and let the Gemini fallback run.
+    client = OpenAI(
+        api_key=api_key,
+        base_url="https://api.groq.com/openai/v1",
+        timeout=120,
+        max_retries=1,
+    )
     extra = {}
     if params.get("reasoning_effort"):
         extra["reasoning_effort"] = params["reasoning_effort"]

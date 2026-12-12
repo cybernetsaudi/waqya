@@ -149,6 +149,12 @@ def main():
     if os.path.exists(env_path):
         load_dotenv(env_path)
 
+    # feedparser fetches feeds through urllib with no timeout of its own; one
+    # stalled feed held a run until the 20-minute job limit cancelled it.
+    import socket
+
+    socket.setdefaulttimeout(45)
+
     logging.basicConfig(
         level=logging.INFO,
         format="%(asctime)s %(levelname)-8s %(name)s  %(message)s",
