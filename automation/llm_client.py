@@ -368,7 +368,7 @@ def chat_completion(
                 f"{user}\n\n"
                 f"IMPORTANT (attempt {attempt + 1}): Your previous draft was too short. "
                 f"Write the COMPLETE article — minimum {min_words} words, "
-                f"with every ## section from the structure (What happened, Background, What happens next, Key questions)."
+                f"with every section from the structure: the event, the background, what comes next, and the question headings."
             )
 
         try:

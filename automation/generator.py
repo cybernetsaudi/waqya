@@ -117,6 +117,19 @@ def generate_article(story: dict, config: dict) -> Optional[Article]:
     if cal_focus:
         user_input += f"{cal_focus}\n"
 
+    source_text = (story.get("source_text") or "").strip()
+    if source_text:
+        user_input += (
+            f"\nSOURCE ARTICLE TEXT from {story['source']} "
+            "(use for facts only; never reuse its sentences or phrasing):\n"
+            f"{source_text}\n"
+        )
+    related = story.get("related") or []
+    if related:
+        user_input += "\nOTHER OUTLETS COVERING THIS (headlines only):\n" + "\n".join(
+            f"- {r['title']} ({r['publisher']})" for r in related
+        ) + "\n"
+
     from yoast_seo import suggest_focus_keyword
 
     pre_focus = suggest_focus_keyword(

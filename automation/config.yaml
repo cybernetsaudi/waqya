@@ -17,6 +17,10 @@ wordpress:
 pipeline:
   # One article a day: one run (see .github/workflows/pipeline.yml) x one article.
   max_articles_per_run: 1
+  # Stories written per run. The best one that passes the quality gate and fact
+  # check is published; the rest are dropped. If none passes, they are held as
+  # drafts and nothing goes live that day.
+  candidates_per_run: 3
   min_words: 350
   max_words: 700
   delay_between_articles_seconds: 40
@@ -31,7 +35,7 @@ pipeline:
     enabled: true
     max_per_cluster_per_run: 1
     max_per_primary_per_run: 2
-    min_distinct_primaries_per_run: 1
+    min_distinct_primaries_per_run: 2
     cluster_overlap_threshold: 0.35
     # Hard block: same topic cluster on site (72h) + max 1 Trump/Iran/etc per day (24h)
     recent_hours: 72

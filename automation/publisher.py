@@ -552,14 +552,27 @@ def publish_batch(
 
     config = _load_config()
     results: list[PublishResult] = []
+
+    # Score everything first, then publish best-first. Extra candidates exist so
+    # that an article held by the fact check does not mean an empty day; once the
+    # daily quota is live, the spares are dropped, not stacked up as drafts.
+    scored: list[tuple[Article, QualityResult]] = []
     for i, article in enumerate(articles):
-        q: QualityResult
         if qualities and i < len(qualities):
             q = qualities[i]
         else:
             q = score_article(article, article.source_story, config)
             article.quality_score = q.score
             article.is_breaking = q.is_breaking
+        scored.append((article, q))
+    scored.sort(key=lambda pair: pair[1].score, reverse=True)
+
+    max_live = int(config.get("pipeline", {}).get("max_articles_per_run", 1))
+    live_count = 0
+    for article, q in scored:
+        if live_count >= max_live:
+            log.info("Daily quota reached; dropping spare candidate: %s", article.headline[:70])
+            continue
 
         status = resolve_post_status(q, config)
         notes_text = "; ".join(q.notes[:6])
@@ -571,7 +584,10 @@ def publish_batch(
                 reason = f"Held at score {q.score}/100"
             negatives = [n for n in q.notes if any(
                 k in n.lower()
-                for k in ("too short", "tabloid", "resembles", "missing", "boilerplate", "disclaimer")
+                for k in (
+                    "too short", "tabloid", "resembles", "missing", "boilerplate",
+                    "disclaimer", "fact check: n", "fact check: q", "copy check",
+                )
             )]
             if negatives:
                 reason = f"{reason} — {'; '.join(negatives[:3])}"
@@ -586,6 +602,8 @@ def publish_batch(
         )
         if result:
             results.append(result)
+            if result.status == "publish":
+                live_count += 1
     published = sum(1 for r in results if r.status == "publish")
     log.info("Published %d live, %d held / %d articles", published, len(results) - published, len(articles))
 

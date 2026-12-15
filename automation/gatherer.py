@@ -5,8 +5,10 @@ Ranks by trending relevance, then deduplicates.
 
 from __future__ import annotations
 
+import html
 import logging
 import os
+import re
 from dataclasses import asdict, dataclass
 from typing import Optional
 
@@ -55,6 +57,7 @@ class Story:
     trend_matched: str = ""
     story_format: str = ""
     interview_tone: str = ""
+    publisher: str = ""
 
 
 def load_config() -> dict:
@@ -87,14 +90,22 @@ def _fetch_rss(feed_url: str, feed_name: str, category: str) -> list[Story]:
             published = entry.get("published", entry.get("updated", ""))
             if not title or not link:
                 continue
+            # Aggregator feeds name the real outlet in <source> and append it to
+            # the title ("Headline - Reuters").
+            publisher = ((entry.get("source") or {}).get("title") or "").strip()
+            if publisher and title.endswith(f" - {publisher}"):
+                title = title[: -len(publisher) - 3].strip()
+            # Feed summaries can be HTML; aggregator ones are just link lists.
+            summary = re.sub(r"\s+", " ", html.unescape(re.sub(r"<[^>]+>", " ", summary))).strip()
             stories.append(
                 Story(
                     title=title,
                     url=link,
-                    source=feed_name,
+                    source=publisher or feed_name,
                     summary=summary[:500],
                     category=category,
                     published=published,
+                    publisher=publisher,
                 )
             )
     except Exception:
@@ -460,7 +471,9 @@ def gather(max_new: int | None = None) -> list[dict]:
     global GATHER_STATS
     config = load_config()
     if max_new is None:
-        max_new = config.get("pipeline", {}).get("max_articles_per_run", 5)
+        pipe = config.get("pipeline", {})
+        # More candidates than will be published: see publisher.publish_batch.
+        max_new = int(pipe.get("candidates_per_run", pipe.get("max_articles_per_run", 5)))
 
     from newsapi_budget import begin_run, usage_summary
 
@@ -481,7 +494,16 @@ def gather(max_new: int | None = None) -> list[dict]:
         + gather_newsapi(config)
     )
     raw = _dedupe_stories(raw)
-    log.info("Total unique stories: %d", len(raw))
+    # Google News items only carry a news.google.com redirect, never the
+    # publisher's URL, so they cannot be cited honestly. They stay in the pool
+    # as evidence of what other outlets are covering, but are never written up.
+    coverage_pool = [asdict(s) for s in raw]
+    raw = [s for s in raw if "news.google.com" not in s.url]
+    log.info(
+        "Total unique stories: %d citable (+%d aggregator items kept as coverage signals)",
+        len(raw),
+        len(coverage_pool) - len(raw),
+    )
 
     ranked = _rank_stories(raw, trending, config)
     if ranked[:3]:
@@ -547,9 +569,12 @@ def gather(max_new: int | None = None) -> list[dict]:
             log.info("Diversity fallback added %d stories (saturation bypass)", len(extra))
             picked = picked + extra
 
+    from source_context import attach_context
+
     new_stories: list[dict] = []
     for story in picked:
         mark_seen(story["title"], story["url"], story["source"])
+        attach_context(story, coverage_pool)
         new_stories.append(story)
 
     GATHER_STATS = {

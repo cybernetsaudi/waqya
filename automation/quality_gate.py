@@ -188,6 +188,10 @@ def score_article(article: Article, story: dict | None, config: dict) -> Quality
             score += 5
             notes.append("Breaking candidate")
 
+    fc_penalty, fc_notes = fact_check(article, story)
+    score = min(100, score) - fc_penalty
+    notes.extend(fc_notes)
+
     min_publish = int(pipe.get("require_min_quality_score", 78))
     draft_below = int(pipe.get("always_draft_below_score", 55))
     score = max(0, min(100, score))
@@ -199,6 +203,112 @@ def score_article(article: Article, story: dict | None, config: dict) -> Quality
         is_breaking=is_breaking,
         publish_recommended=publish_recommended,
     )
+
+
+_NUM_RE = re.compile(r"(?<![\w.])\d[\d,]*(?:\.\d+)?%?")
+_QUOTE_RE = re.compile(r"[“\"]([^”\"]{20,400})[”\"]")
+
+
+def _norm(text: str) -> str:
+    text = (text or "").lower()
+    text = text.replace("’", "'").replace("‘", "'").replace("‑", "-").replace("–", "-").replace("—", "-")
+    text = re.sub(r"(?<=\d),(?=\d)", "", text)
+    return re.sub(r"\s+", " ", text)
+
+
+def _plain(text: str) -> str:
+    """Letters, digits and single spaces only, so punctuation never breaks a match."""
+    return re.sub(r"\s+", " ", re.sub(r"[^a-z0-9 ]+", " ", _norm(text))).strip()
+
+
+def fact_check(article: Article, story: dict | None) -> tuple[int, list[str]]:
+    """Compare the article's checkable claims with what the sources said.
+
+    Returns (penalty, notes). Deterministic, no model call:
+    - direct quotes must appear in the source text;
+    - numbers and dates in the opening and "What happened" must appear in the
+      briefing (title, summary, source text, other outlets' headlines);
+    - the article must not lift a sentence (a 20-word run) from the source text.
+    Background is not checked against the source: it is general knowledge the
+    source usually does not restate.
+    """
+    story = story or {}
+    source_text = story.get("source_text") or ""
+    corpus = _norm(
+        " ".join(
+            [
+                story.get("title", ""),
+                story.get("summary", ""),
+                source_text,
+                " ".join(r.get("title", "") for r in (story.get("related") or [])),
+                story.get("published") or "",
+            ]
+        )
+    )
+    body = article.body or ""
+    notes: list[str] = []
+    penalty = 0
+
+    # Reported section = everything before the second "## " heading (opening + What happened).
+    parts = re.split(r"(?m)^##\s+", body)
+    reported = _norm(" ".join(parts[:2]))
+
+    unsupported_nums = []
+    for m in _NUM_RE.finditer(reported):
+        tok = m.group(0).rstrip(".")
+        digits = re.sub(r"[^\d]", "", tok)
+        if len(digits) < 2:
+            continue  # "3 people" style counts are too noisy to match on their own
+        if tok not in corpus and digits not in re.sub(r"[^\d ]", "", corpus).split():
+            unsupported_nums.append(tok)
+    unsupported_nums = sorted(set(unsupported_nums))
+    if unsupported_nums:
+        penalty += min(30, 10 * len(unsupported_nums))
+        notes.append("Fact check: numbers/dates not in sources: " + ", ".join(unsupported_nums[:6]))
+
+    if source_text:
+        plain_corpus = _plain(corpus)
+        bad_quotes = []
+        for m in _QUOTE_RE.finditer(body):
+            # An elided quote ("a … b") is checked piece by piece.
+            pieces = [_plain(x) for x in re.split(r"…|\.\.\.", m.group(1))]
+            pieces = [x for x in pieces if len(x.split()) >= 4]
+            if pieces and any(x not in plain_corpus for x in pieces):
+                bad_quotes.append(m.group(1)[:60])
+        if bad_quotes:
+            penalty += 30
+            notes.append("Fact check: quote not found in source: " + " | ".join(bad_quotes[:2]))
+
+        src_words = _plain(source_text).split()
+        src_runs = {" ".join(src_words[i : i + 10]) for i in range(max(0, len(src_words) - 9))}
+        # Headings and direct quotes are not copying; everything else must be reworded.
+        unquoted = _QUOTE_RE.sub(" ", re.sub(r"(?m)^#+\s.*$", " ", body))
+        art_words = _plain(unquoted).split()
+        hits = [
+            i
+            for i in range(max(0, len(art_words) - 9))
+            if " ".join(art_words[i : i + 10]) in src_runs
+        ]
+        longest, run, prev, worst = 0, 0, -2, 0
+        for i in hits:
+            run = run + 1 if i == prev + 1 else 1
+            prev = i
+            if run + 9 > longest:
+                longest, worst = run + 9, i - run + 1
+        # A shared factual phrase ("most of them from West Bengal and the
+        # neighbouring state of Jharkhand") is tolerated; a lifted sentence is not.
+        if longest >= 20 or len(hits) >= 25:
+            penalty += 40
+            sample = " ".join(art_words[worst : worst + 12])
+            notes.append(f"Copy check: {longest}-word run repeats the source: '{sample}'")
+        elif hits:
+            notes.append(f"Copy check: minor overlap with source ({longest} words), allowed")
+    else:
+        notes.append("Fact check: source text unavailable, checked against feed summary only")
+
+    if not penalty:
+        notes.append("Fact check passed")
+    return penalty, notes
 
 
 def resolve_post_status(quality: QualityResult, config: dict) -> str:
