@@ -122,17 +122,9 @@ function waqya_seo_robots(array $robots): array
         }
     }
 
-    if (is_singular('post')) {
-        $post = get_queried_object();
-        if ($post instanceof WP_Post) {
-            $age_days = (time() - (int) get_post_time('U', true, $post)) / DAY_IN_SECONDS;
-            $mod_days = (time() - (int) get_post_modified_time('U', true, $post)) / DAY_IN_SECONDS;
-            if ($age_days > 120 && $mod_days > 90 && ! has_tag('Breaking', $post)) {
-                $robots['noindex'] = true;
-                $robots['follow']  = true;
-            }
-        }
-    }
+    // Posts are never noindexed by age. An earlier rule hid every post older than
+    // 120 days (about a third of the site) while Yoast kept listing them in the
+    // sitemap. Hide a post deliberately with Yoast's per-post setting instead.
 
     return $robots;
 }
@@ -223,7 +215,9 @@ add_action('wp_head', 'waqya_seo_llms_link', 3);
  */
 function waqya_seo_article_schema(): void
 {
-    if (! is_singular('post')) {
+    // Yoast already emits the article node; a second NewsArticle with a
+    // different author and no logo gave Google two conflicting descriptions.
+    if (defined('WPSEO_VERSION') || ! is_singular('post')) {
         return;
     }
 
@@ -265,3 +259,29 @@ function waqya_seo_article_schema(): void
     echo '<script type="application/ld+json">' . wp_json_encode($data, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE) . "</script>\n";
 }
 add_action('wp_head', 'waqya_seo_article_schema', 6);
+
+/**
+ * Complete Yoast's article node instead of printing a second one:
+ * name the publisher and the desk.
+ *
+ * @param array<string, mixed> $data
+ * @return array<string, mixed>
+ */
+function waqya_seo_yoast_article(array $data): array
+{
+    $home = home_url('/');
+    if (empty($data['publisher'])) {
+        $data['publisher'] = [
+            '@type' => 'NewsMediaOrganization',
+            '@id'   => $home . '#organization',
+            'name'  => waqya_site_name(),
+            'url'   => $home,
+        ];
+    }
+    $desk = function_exists('waqya_desk_byline_label') ? waqya_desk_byline_label() : '';
+    if ($desk !== '') {
+        $data['articleSection'] = [html_entity_decode($desk, ENT_QUOTES | ENT_HTML5, 'UTF-8')];
+    }
+    return $data;
+}
+add_filter('wpseo_schema_article', 'waqya_seo_yoast_article');

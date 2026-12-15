@@ -112,93 +112,32 @@ def clean_seo_artifacts(html: str, focus: str = "") -> str:
     return html
 
 
-def _inject_intro_keyphrase(first_para: str, focus: str) -> str:
-    plain = wp_plain_text(first_para)
-    plain = _INTRO_BOILERPLATE.sub("", plain).strip()
-    if _contains_focus(plain, focus):
-        return plain
-    lead = focus[0].upper() + focus[1:] if focus else "This story"
-    return f"{lead} frames the debate here: {plain}"
-
-
-def _h2_with_focus(focus: str, variant: int = 0) -> str:
-    title = _H2_TEMPLATES[variant % len(_H2_TEMPLATES)].format(focus=focus)
-    return f"<h2>{escape(title)}</h2>"
 
 
 def _count_body_h2(html: str) -> int:
     return len(re.findall(r"<h2[^>]*>", _main_body_html(html), re.I))
 
 
-def _insert_body_h2s(html: str, focus: str, needed: int) -> str:
-    if needed <= 0:
-        return html
-
-    parts = re.split(r"(</aside>)", html, maxsplit=1)
-    if len(parts) >= 3:
-        before, aside_end, after = parts[0], parts[1], parts[2]
-    else:
-        before, aside_end, after = "", "", html
-
-    paragraphs = list(re.finditer(r"<p>.*?</p>", after, re.I | re.S))
-    if len(paragraphs) < 3:
-        return html
-
-    insert_at = [min(1, len(paragraphs) - 1), min(3, len(paragraphs) - 1)]
-    offset = 0
-    inserted = 0
-    for idx, h2_idx in enumerate(insert_at):
-        if inserted >= needed:
-            break
-        if h2_idx >= len(paragraphs):
-            continue
-        m = paragraphs[h2_idx]
-        pos = m.start() + offset
-        h2 = _h2_with_focus(focus, idx) + "\n\n"
-        after = after[:pos] + h2 + after[pos:]
-        offset += len(h2)
-        inserted += 1
-
-    return before + aside_end + after
-
-
-def _boost_keyphrase_density(html: str, focus: str, target_min: int = 3) -> str:
-    plain = wp_plain_text(_SKIP_BLOCKS.sub(" ", html))
-    current = count_keyphrase(plain, focus)
-    if current >= target_min:
-        return html
-
-    additions = min(1, target_min - current)
-    snippets = [s.format(focus=focus) for s in _DENSITY_SNIPPETS]
-    snippet_html = "".join(f"<p>{escape(snippets[i % len(snippets)])}</p>" for i in range(additions))
-
-    for marker in ('<p class="source-attribution"', "<footer", '<section class="waqya-related"'):
-        pos = html.find(marker)
-        if pos != -1:
-            return html[:pos] + snippet_html + html[pos:]
-    return html + snippet_html
 
 
 def _fix_image_alts(html: str, focus: str, headline: str) -> str:
+    """Give an image an alt only when it has none.
+
+    This used to overwrite every alt with "keyphrase — headline (photo)", which
+    replaced the photo's real description with keyword filler.
+    """
+
     def repl(match: re.Match[str]) -> str:
         tag = match.group(0)
         alt_m = re.search(r'alt=["\']([^"\']*)["\']', tag, re.I)
-        if alt_m and _contains_focus(alt_m.group(1), focus):
+        if alt_m and alt_m.group(1).strip():
             return tag
-        alt = escape(build_image_alt(focus, headline, "photo"))
-        if re.search(r"\balt=", tag, re.I):
+        alt = escape(headline.strip()[:120])
+        if alt_m:
             return re.sub(r'alt=["\'][^"\']*["\']', f'alt="{alt}"', tag, count=1, flags=re.I)
         return tag.replace("<img ", f'<img alt="{alt}" ', 1)
 
     return re.sub(r"<img\b[^>]*>", repl, html, flags=re.I)
-
-
-def _apply_first_paragraph(html: str, new_inner: str) -> str:
-    span = _first_main_paragraph_span(html)
-    if not span:
-        return html
-    start, end, _ = span
-    return html[:start] + new_inner + html[end:]
 
 
 def optimize_post_html(html: str, focus: str, headline: str) -> str:

@@ -13,6 +13,11 @@ if (! defined('ABSPATH')) {
 
 function waqya_social_meta(): void
 {
+    // Yoast prints Open Graph and Twitter tags; a second set here disagreed
+    // with it on title, description and image size.
+    if (defined('WPSEO_VERSION')) {
+        return;
+    }
     if (! is_singular('post')) {
         return;
     }
