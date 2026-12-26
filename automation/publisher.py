@@ -388,8 +388,6 @@ def publish_draft(
     if post_status is None:
         post_status = "publish" if config.get("pipeline", {}).get("auto_publish", False) else "draft"
 
-    from datetime_utils import source_date_gmt
-
     post_data = {
         "title": wp_plain_text(article.headline),
         "slug": post_slug,
@@ -423,10 +421,8 @@ def publish_draft(
         post_data["meta"]["_waqya_llm_headline_model"] = article.llm_headline_model or ""
     if quality_notes:
         post_data["meta"]["_waqya_quality_notes"] = quality_notes[:500]
-    if article.source_story:
-        published_gmt = source_date_gmt(article.source_story.get("published"))
-        if published_gmt:
-            post_data["date_gmt"] = published_gmt
+    # No date_gmt: WordPress stamps the real publish time. Dating posts by the
+    # source story put them days in the past and outside the 2-day news sitemap.
     if article.article_format == "on_the_record":
         post_data["meta"]["_waqya_format"] = "on_the_record"
         if article.interview_tone:
