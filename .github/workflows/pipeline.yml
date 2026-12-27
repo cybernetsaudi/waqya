@@ -4,7 +4,15 @@ on:
   schedule:
     # Once a day (owner's decision, 2026-12-15). Was 3×/day.
     - cron: "15 5 * * *"
-  workflow_dispatch: # Allow manual trigger from the GitHub Actions UI
+  workflow_dispatch: # Manual trigger, and the retry in "Check the site is reachable"
+    inputs:
+      attempt:
+        description: "Attempt number (leave at 1)"
+        default: "1"
+
+permissions:
+  contents: read
+  actions: write # lets the reachability check start a retry
 
 env:
   GEMINI_API_KEY:      ${{ secrets.GEMINI_API_KEY }}
@@ -36,10 +44,36 @@ jobs:
     timeout-minutes: 20
 
     steps:
+      # Some GitHub machines cannot connect to the site at all. Such a run used to
+      # write its articles, then time out on every request until the 20-minute limit,
+      # and the day had no post. Check first, and retry on a fresh machine.
+      # Any HTTP answer counts as reachable; wp_client.py handles 403/5xx.
+      - name: Check the site is reachable
+        id: reach
+        env:
+          ATTEMPT: ${{ inputs.attempt || '1' }}
+          MAX_ATTEMPTS: "4"
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if curl -sS -o /dev/null --connect-timeout 20 --max-time 40 --retry 1 --retry-all-errors "$WP_URL"; then
+            echo "ok=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          echo "ok=false" >> "$GITHUB_OUTPUT"
+          if [ "$ATTEMPT" -ge "$MAX_ATTEMPTS" ]; then
+            echo "::error::Site unreachable from $MAX_ATTEMPTS machines. No post today."
+            exit 1
+          fi
+          echo "::warning::Site unreachable from this machine (attempt $ATTEMPT). Retrying on another."
+          sleep 120
+          gh workflow run pipeline.yml --repo "$GITHUB_REPOSITORY" --ref "$GITHUB_REF_NAME" -f attempt="$((ATTEMPT + 1))"
+
       - name: Checkout repository
+        if: steps.reach.outputs.ok == 'true'
         uses: actions/checkout@v4
 
       - name: Set up Python
+        if: steps.reach.outputs.ok == 'true'
         uses: actions/setup-python@v5
         with:
           python-version: "3.12"
@@ -47,10 +81,12 @@ jobs:
           cache-dependency-path: automation/requirements.txt
 
       - name: Install dependencies
+        if: steps.reach.outputs.ok == 'true'
         run: pip install -r automation/requirements.txt
 
       # Story + image dedup databases (persist across runs)
       - name: Restore dedup databases
+        if: steps.reach.outputs.ok == 'true'
         uses: actions/cache@v4
         with:
           path: |
@@ -66,5 +102,6 @@ jobs:
             waqya-dedup-v4
 
       - name: Run pipeline
+        if: steps.reach.outputs.ok == 'true'
         working-directory: automation
         run: python pipeline.py
